@@ -9,6 +9,7 @@ import { toNodeHandler } from '@modelcontextprotocol/node';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { McpServer as ModernMcpServer, createMcpHandler } from '@modelcontextprotocol/server';
+import { createChatGuard } from './guards/chatGuard.ts';
 import { McpToolSource } from './mcpToolSource.ts';
 import { toolError } from './toolError.ts';
 import { runConversation } from './toolLoop.ts';
@@ -380,4 +381,25 @@ test('a result that is not text still tells the model what the tool returned', a
   assert.equal(await source.callTool('stock', {}), '{"copies":3}');
   assert.equal(await source.callTool('order', {}),
     toolError('{"content":[{"type":"resource_link","name":"Help","uri":"https://shop.example/help"}]}'));
+});
+
+// The model asks for the manual, then answers with its link: the guard allows the address the resource link gave.
+test('an answer may link to the address of a resource link the tool returned', async (context) => {
+  const source = new McpToolSource(await listening(serverWithRichResults(), context));
+  const answers = [
+    { role: 'assistant' as const, content: '', toolCalls: [{ id: 'c1', name: 'manual', arguments: {} }] },
+    { role: 'assistant' as const, content: 'Here is [the manual](https://shop.example/manual.pdf).' },
+  ];
+  const session: ProviderSession = {
+    providerId: 'test',
+    model: 'test',
+    chat: async () => {
+      const message = answers.shift()!;
+      return { message, finishReason: message.toolCalls ? 'toolCalls' : 'stop', model: 'test' };
+    },
+  };
+  const added = await runConversation({
+    session, tools: source, guard: createChatGuard(), messages: [{ role: 'user', content: 'the shelf manual' }],
+  });
+  assert.equal(added.at(-1)?.content, 'Here is [the manual](https://shop.example/manual.pdf).');
 });
