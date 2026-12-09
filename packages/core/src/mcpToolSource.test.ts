@@ -243,3 +243,30 @@ test('a call whose signal aborts rejects at once', { timeout: 10_000 }, async (c
   setTimeout(() => controller.abort(), 50);
   await assert.rejects(call, /aborted/);
 });
+
+// A server whose tools answer with what is not text: an image, a link, and structured data alone.
+function serverWithRichResults() {
+  return createServer(async (request, response) => {
+    const server = new McpServer({ name: 'bookshop', version: '1.0.0' });
+    server.registerTool('cover', { description: 'A cover' }, async () => ({
+      content: [{ type: 'image', data: 'aGk=', mimeType: 'image/png' }],
+    }));
+    server.registerTool('manual', { description: 'A manual' }, async () => ({
+      content: [{ type: 'resource_link', uri: 'https://shop.example/manual.pdf', name: 'Assembly manual' }],
+    }));
+    server.registerTool('stock', { description: 'Stock' }, async () => ({
+      content: [],
+      structuredContent: { copies: 3 },
+    }));
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    await server.connect(transport);
+    await transport.handleRequest(request, response);
+  });
+}
+
+test('a result that is not text still tells the model what the tool returned', async (context) => {
+  const source = new McpToolSource(await listening(serverWithRichResults(), context));
+  assert.equal(await source.callTool('cover', {}), '[image content not shown]');
+  assert.equal(await source.callTool('manual', {}), 'Assembly manual: https://shop.example/manual.pdf');
+  assert.equal(await source.callTool('stock', {}), '{"copies":3}');
+});
