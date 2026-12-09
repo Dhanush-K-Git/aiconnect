@@ -10,6 +10,7 @@
 // the old connection is closed once its requests settle, so its event stream does not stay open.
 
 import { Client, SdkHttpError, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { toolResultText } from './mcpToolResult.ts';
 import { toolError } from './toolError.ts';
 import type { ToolCallOptions, ToolDefinition, ToolListOptions, ToolSource } from './types.ts';
 
@@ -55,31 +56,6 @@ function endConnection(connection: Connection): void {
   }
   connection.ended = true;
   closeIfDone(connection);
-}
-
-// One part of a tool result, as the MCP server sent it: text, an image, a link to a resource, or a
-// resource the server embedded.
-interface ResultPart {
-  type: string;
-  text?: string;
-  name?: string;
-  uri?: string;
-  resource?: { uri?: string; text?: string };
-}
-
-// What the model reads of one part. A part the model cannot read still leaves a line, so a tool that
-// returned an image or a link is not mistaken for a tool that returned nothing.
-function readablePart(part: ResultPart): string {
-  switch (part.type) {
-    case 'text':
-      return part.text ?? '';
-    case 'resource_link':
-      return `${part.name ?? 'resource'}: ${part.uri ?? ''}`;
-    case 'resource':
-      return part.resource?.text ?? `[resource ${part.resource?.uri ?? ''}]`;
-    default:
-      return `[${part.type} content not shown]`;
-  }
 }
 
 export class McpToolSource implements ToolSource {
@@ -169,13 +145,11 @@ export class McpToolSource implements ToolSource {
     }));
   }
 
-  // A stopped answer aborts the call's request, which rejects at once in place of the client's timeout.
+  // A stopped answer aborts the call's request, which rejects at once in place of the client's timeout. Every block
+  // of the result reaches the model as text (see mcpToolResult.ts), and a result marked as an error stays a tool error.
   async callTool(name: string, args: Record<string, unknown>, { signal }: ToolCallOptions = {}): Promise<string> {
     const result = await this.request((client) => client.callTool({ name, arguments: args }, { signal }));
-    const parts = ((result.content ?? []) as ResultPart[]).map(readablePart).filter(Boolean);
-    // A tool that declares an output schema may answer with `structuredContent` alone.
-    const structured = result.structuredContent === undefined ? '' : JSON.stringify(result.structuredContent);
-    const text = parts.length ? parts.join('\n') : structured;
+    const text = toolResultText(result);
     return result.isError ? toolError(text) : text;
   }
 }

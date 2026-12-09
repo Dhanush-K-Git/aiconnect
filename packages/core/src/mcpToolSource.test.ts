@@ -10,6 +10,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { McpServer as ModernMcpServer, createMcpHandler } from '@modelcontextprotocol/server';
 import { McpToolSource } from './mcpToolSource.ts';
+import { toolError } from './toolError.ts';
 import { runConversation } from './toolLoop.ts';
 import type { ChatRequest, ProviderSession } from './types.ts';
 
@@ -340,7 +341,8 @@ test('a reading of the catalog whose signal aborts rejects at once, and the next
   assert.deepEqual((await source.listTools()).map((tool) => tool.name), ['search']);
 });
 
-// A server whose tools answer with what is not text: an image, a link, and structured data alone.
+// A server whose tools answer with what is not text: an image, a link, a page it embeds, structured data alone,
+// and an error that links to its help page.
 function serverWithRichResults() {
   return createServer(async (request, response) => {
     const server = new McpServer({ name: 'bookshop', version: '1.0.0' });
@@ -350,9 +352,16 @@ function serverWithRichResults() {
     server.registerTool('manual', { description: 'A manual' }, async () => ({
       content: [{ type: 'resource_link', uri: 'https://shop.example/manual.pdf', name: 'Assembly manual' }],
     }));
+    server.registerTool('returns', { description: 'The returns page' }, async () => ({
+      content: [{ type: 'resource', resource: { uri: 'https://shop.example/returns', text: 'Within 30 days' } }],
+    }));
     server.registerTool('stock', { description: 'Stock' }, async () => ({
       content: [],
       structuredContent: { copies: 3 },
+    }));
+    server.registerTool('order', { description: 'Order' }, async () => ({
+      isError: true,
+      content: [{ type: 'resource_link', uri: 'https://shop.example/help', name: 'Help' }],
     }));
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     await server.connect(transport);
@@ -362,7 +371,13 @@ function serverWithRichResults() {
 
 test('a result that is not text still tells the model what the tool returned', async (context) => {
   const source = new McpToolSource(await listening(serverWithRichResults(), context));
-  assert.equal(await source.callTool('cover', {}), '[image content not shown]');
-  assert.equal(await source.callTool('manual', {}), 'Assembly manual: https://shop.example/manual.pdf');
+  assert.equal(await source.callTool('cover', {}),
+    '{"content":[{"type":"image","mimeType":"image/png","size":2,"data":"not included"}]}');
+  assert.equal(await source.callTool('manual', {}),
+    '{"content":[{"type":"resource_link","name":"Assembly manual","uri":"https://shop.example/manual.pdf"}]}');
+  assert.equal(await source.callTool('returns', {}),
+    '{"content":[{"type":"resource","uri":"https://shop.example/returns","text":"Within 30 days"}]}');
   assert.equal(await source.callTool('stock', {}), '{"copies":3}');
+  assert.equal(await source.callTool('order', {}),
+    toolError('{"content":[{"type":"resource_link","name":"Help","uri":"https://shop.example/help"}]}'));
 });
